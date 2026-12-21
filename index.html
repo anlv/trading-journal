@@ -1874,23 +1874,71 @@ function openTrade(id, list) {
     for (const d of dates) { const doc = JSON.parse(JSON.stringify(dayDoc(d))); doc.fills = (doc.fills || []).filter(f => !keys.has(f.k)); if (doc.ann) delete doc.ann[t.id]; Store.saveDay(d, doc); }
     Store.saveShot(t.id, null); closeDrawer(); recompute(); UI.toast("Trade deleted");
   };
-  // screenshot
+  // screenshots: several per trade (older data holds a single string)
   const box = $("#tr-shot");
-  const showShot = img => { box.innerHTML = img ? `<div style="width:100%"><img src="${img}" alt="Trade chart screenshot"><div class="row" style="margin-top:6px"><span class="small muted">Click to replace</span><span class="spacer"></span><button class="btn ghost small" id="shot-rm">Remove</button></div></div>` : "Paste (Ctrl/Cmd+V), drop, or click to upload a chart screenshot";
-    const rm = $("#shot-rm"); if (rm) rm.onclick = ev => { ev.stopPropagation(); Store.saveShot(t.id, null); showShot(null); }; };
-  Store.getShot(t.id).then(img => { if (App.drawerTrade === t.id) showShot(img); });
-  const handle = async file => { if (!file || !file.type.startsWith("image/")) return; box.textContent = "Saving…"; const img = await compressImage(file); Store.saveShot(t.id, img); showShot(img); };
-  box.onclick = () => pickImages(false, $("#tr-shot-file"), files => handle(files[0]));
-  $("#tr-shot-file").onchange = e => handle(e.target.files[0]);
-  box.ondragover = e => { e.preventDefault(); }; box.ondrop = e => { e.preventDefault(); handle(e.dataTransfer.files[0]); };
-  App._pasteHandler = e => { if (!App.drawerTrade) return; const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/")); if (it) { e.preventDefault(); handle(it.getAsFile()); } };
+  const shotsNow = () => shotList(Store.state.shots[t.id]);
+  const save = arr => Store.saveShot(t.id, arr.length ? arr : null);
+  const show = msg => {
+    if (App.drawerTrade !== t.id || !box.isConnected) return;
+    const imgs = shotsNow();
+    box.innerHTML = `<div style="width:100%">${imgs.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-bottom:8px">${imgs.map((src, i) => `<div style="position:relative"><img src="${src}" data-view="${i}" alt="Trade screenshot ${i + 1}" style="width:100%;height:100px;object-fit:cover;cursor:zoom-in"><button class="btn small" data-rm="${i}" aria-label="Remove image ${i + 1}" style="position:absolute;top:4px;right:4px">✕</button></div>`).join("")}</div>` : ""}<div class="small">${msg || "+ Add images: paste (Ctrl/Cmd+V), drop, or click"}</div></div>`;
+    $$("[data-view]", box).forEach(el => el.onclick = ev => { ev.stopPropagation(); viewShot(shotsNow()[+el.dataset.view]); });
+    $$("[data-rm]", box).forEach(el => el.onclick = ev => { ev.stopPropagation(); const a = shotsNow().slice(); a.splice(+el.dataset.rm, 1); save(a); show(); });
+  };
+  show();
+  // returns how many images were saved
+  const handle = async files => {
+    const imgs = [...files].filter(f => f && f.type.startsWith("image/"));
+    if (!imgs.length) return 0;
+    show("Saving…");
+    let ok = 0;
+    for (const f of imgs) {
+      try { const img = await compressImage(f); save([...shotsNow(), img]); ok++; } catch (e) { console.warn("screenshot", f.type, f.size, e); }
+    }
+    show(ok < imgs.length ? `Couldn't read ${imgs.length - ok} image(s). Try again or upload the file.` : "");
+    return ok;
+  };
+  box.onclick = () => pickImages(true, $("#tr-shot-file"), handle);
+  $("#tr-shot-file").onchange = e => { handle(e.target.files); };
+  box.ondragover = e => { e.preventDefault(); }; box.ondrop = e => { e.preventDefault(); handle(e.dataTransfer.files); };
+  App._pasteHandler = async e => {
+    if (App.drawerTrade !== t.id) return;
+    const cd = e.clipboardData || {};
+    let found = [...cd.items || []].filter(i => i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean);
+    if (!found.length) found = [...cd.files || []].filter(f => f.type.startsWith("image/"));
+    if (!found.length) return;
+    e.preventDefault();
+    // one picture can arrive in several formats: keep the first that decodes
+    for (const f of found) if (await handle([f])) return;
+    // last resort: ask the browser's clipboard API for the image
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(x => x.startsWith("image/"));
+        if (type && await handle([new File([await item.getType(type)], "paste", { type })])) return;
+      }
+    } catch (err) { console.warn("clipboard", err); }
+  };
 }
 let softTimer;
 function recomputeSoft() { clearTimeout(softTimer); softTimer = setTimeout(() => { const s = settings(); App.trades = Core.enrich(Core.buildTrades(App.fills, s), s, App.annMap).map(t => ({ ...t, gradeV: GRADE_VAL[gradeOf(t.ann)] || null })); render(); }, 50); }
 
+const shotList = v => Array.isArray(v) ? v : v ? [v] : [];
+function viewShot(src) {
+  const o = document.createElement("div");
+  o.style.cssText = "position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:16px;cursor:zoom-out";
+  const im = new Image(); im.src = src; im.style.cssText = "max-width:96vw;max-height:94vh"; o.appendChild(im);
+  const key = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { o.remove(); window.removeEventListener("keydown", key, true); };
+  o.onclick = close; window.addEventListener("keydown", key, true); document.body.appendChild(o);
+}
 function compressImage(file) {
-  return new Promise(res => {
-    const img = new Image(); img.onload = () => {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    // never leave the box stuck on "Saving…"
+    const timer = setTimeout(() => rej(new Error("Image timed out")), 15000);
+    img.onerror = () => { clearTimeout(timer); rej(new Error("Image could not be decoded")); };
+    img.onload = () => {
+      clearTimeout(timer);
       let w = img.width, h = img.height, max = 1600;
       const draw = (mx, q) => { const sc = Math.min(1, mx / Math.max(w, h)); const cv = document.createElement("canvas"); cv.width = Math.round(w * sc); cv.height = Math.round(h * sc); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL("image/jpeg", q); };
       let out = draw(max, .8);
@@ -2296,7 +2344,7 @@ function restoreBackup(file) {
     }
     for (const [id, nt] of Object.entries(o.notes || {})) if (!Store.state.notes[id]) Store.saveNote(id, nt);
     for (const [id, g] of Object.entries(o.gallery || {})) if (Store.importGallery(id, g)) imgs++;
-    for (const [id, sh] of Object.entries(o.shots || {})) if (!Store.state.shots[alias[id] || id]) Store.saveShot(alias[id] || id, sh);
+    for (const [id, sh] of Object.entries(o.shots || {})) { const to = alias[id] || id, mine = shotList(Store.state.shots[to]), all = [...mine, ...shotList(sh).filter(x => !mine.includes(x))]; if (all.length) Store.saveShot(to, all); }
     if (o.settings && !Store.state.settings) Store.saveSettings(o.settings);
     recompute(); UI.toast(`Restored ${n} days${imgs ? " and " + imgs + " images" : ""}`);
   }).catch(e => UI.toast("Couldn't restore: " + e.message));
