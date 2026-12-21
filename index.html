@@ -1338,6 +1338,23 @@ function saveJournalField(date, key, val) {
     Store.saveDay(date, d);
   }, 600);
 }
+// removes a day's journal (plan, review, mood, pre-market images); trades are kept
+function confirmDeleteJournal(date) {
+  // write out anything still waiting to be saved, so the check below sees it
+  $$(`[data-j^="${date}|"]`).forEach(el => { const k = el.dataset.j.split("|")[1]; clearTimeout(noteTimers[date + k]); const d = JSON.parse(JSON.stringify(dayDoc(date))); if (((d.journal || {})[k] || "") !== el.value) { d.journal = { ...(d.journal || {}), [k]: el.value }; Store.saveDay(date, d); } });
+  const j = dayDoc(date).journal || {}, imgs = premarketItems(date).length, trades = (dayDoc(date).fills || []).length;
+  if (!j.plan && !j.review && !j.mood && !imgs) { UI.toast("No journal entry to delete. Trades are deleted from the trade itself."); return; }
+  openModal("Delete journal entry?", `<p>The plan, review and mood for <b>${fmtDate(date)}</b>${imgs ? ` and ${imgs} pre-market image${imgs === 1 ? "" : "s"}` : ""} will be deleted. This cannot be undone.</p>
+    ${trades ? `<p class="small">The trades of this day are kept.</p>` : ""}
+    <div class="row"><span class="spacer"></span><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary danger" id="j-del-ok">Delete</button></div>`);
+  $("#j-del-ok").onclick = () => {
+    for (const k of ["plan", "review", "mood"]) clearTimeout(noteTimers[date + k]);
+    premarketItems(date).forEach(g => Store.deleteGallery(g.id));
+    const d = JSON.parse(JSON.stringify(dayDoc(date))); d.journal = {};
+    if (!(d.fills || []).length && !Object.keys(d.ann || {}).length) Store.deleteDay(date); else Store.saveDay(date, d);
+    closeModal(); render(); UI.toast("Journal entry deleted");
+  };
+}
 function pageJournal(c, banner) {
   const trades = filtered();
   const byDay = {};
@@ -1358,7 +1375,7 @@ function pageJournal(c, banner) {
       const ts = byDay[d], s = Core.stats(ts), j = dayDoc(d).journal || {};
       return `<div class="card day-card" id="day-${d}">
         <div class="day-h"><span class="d">${fmtDate(d)}</span><span class="${plClass(s.net)}" style="font-weight:700">Net P&L ${fmt$(s.net)}</span>${App.journalFocus === d ? '<span class="badge">Selected</span>' : ""}<span class="spacer"></span>
-          <select class="sel" data-mood="${d}" aria-label="Mood">${moods.map(m => `<option ${m === (j.mood || "") ? "selected" : ""} value="${m}">${m ? "Mood: " + m : "Mood…"}</option>`).join("")}</select></div>
+          <select class="sel" data-mood="${d}" aria-label="Mood">${moods.map(m => `<option ${m === (j.mood || "") ? "selected" : ""} value="${m}">${m ? "Mood: " + m : "Mood…"}</option>`).join("")}</select><button class="btn ghost small danger" data-jdel="${d}" aria-label="Delete journal entry">Delete</button></div>
         ${ts.length ? `<div class="day-b"><div>${sparkline(ts)}</div><div><div class="mini-stats">
           <div><div class="k">Total trades</div><div class="v">${s.count}</div></div>
           <div><div class="k">Winners / losers</div><div class="v"><span class="win">${s.wins}</span> / <span class="loss">${s.losses}</span></div></div>
@@ -1378,6 +1395,7 @@ function pageJournal(c, banner) {
   $$("textarea[data-j]", c).forEach(t => t.oninput = () => { const [d, k] = t.dataset.j.split("|"); saveJournalField(d, k, t.value); });
   $$("[data-mood]", c).forEach(s => s.onchange = () => saveJournalField(s.dataset.mood, "mood", s.value));
   bindPremarket(c);
+  $$("[data-jdel]", c).forEach(b => b.onclick = () => confirmDeleteJournal(b.dataset.jdel));
   const more = $("#j-more", c); if (more) more.onclick = () => { App.journalLimit += 10; render(); };
   $("#j-new", c).onclick = () => {
     const d = $("#j-new-date").value; if (!d) return;
