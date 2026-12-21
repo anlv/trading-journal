@@ -1882,7 +1882,7 @@ function openTrade(id, list) {
     if (App.drawerTrade !== t.id || !box.isConnected) return;
     const imgs = shotsNow();
     box.innerHTML = `<div style="width:100%">${imgs.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-bottom:8px">${imgs.map((src, i) => `<div style="position:relative"><img src="${src}" data-view="${i}" alt="Trade screenshot ${i + 1}" style="width:100%;height:100px;object-fit:cover;cursor:zoom-in"><button class="btn small" data-rm="${i}" aria-label="Remove image ${i + 1}" style="position:absolute;top:4px;right:4px">✕</button></div>`).join("")}</div>` : ""}<div class="small">${msg || "+ Add images: paste (Ctrl/Cmd+V), drop, or click"}</div></div>`;
-    $$("[data-view]", box).forEach(el => el.onclick = ev => { ev.stopPropagation(); viewShot(shotsNow()[+el.dataset.view]); });
+    $$("[data-view]", box).forEach(el => el.onclick = ev => { ev.stopPropagation(); openShots(shotsNow(), +el.dataset.view); });
     $$("[data-rm]", box).forEach(el => el.onclick = ev => { ev.stopPropagation(); const a = shotsNow().slice(); a.splice(+el.dataset.rm, 1); save(a); show(); });
   };
   show();
@@ -1923,18 +1923,6 @@ let softTimer;
 function recomputeSoft() { clearTimeout(softTimer); softTimer = setTimeout(() => { const s = settings(); App.trades = Core.enrich(Core.buildTrades(App.fills, s), s, App.annMap).map(t => ({ ...t, gradeV: GRADE_VAL[gradeOf(t.ann)] || null })); render(); }, 50); }
 
 const shotList = v => Array.isArray(v) ? v : v ? [v] : [];
-function viewShot(src) {
-  const o = document.createElement("div");
-  o.style.cssText = "position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:16px;overflow:auto;cursor:zoom-out";
-  const im = new Image(); im.src = src; o.appendChild(im);
-  // click the picture to switch between fit-to-screen and actual pixels
-  let full = false;
-  const size = () => { im.style.cssText = full ? `width:${im.naturalWidth / (window.devicePixelRatio || 1)}px;max-width:none;margin:auto;cursor:zoom-out` : "max-width:96vw;max-height:94vh;cursor:zoom-in"; o.style.placeItems = full ? "start" : "center"; };
-  size(); im.onclick = e => { e.stopPropagation(); full = !full; size(); };
-  const key = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
-  const close = () => { o.remove(); window.removeEventListener("keydown", key, true); };
-  o.onclick = close; window.addEventListener("keydown", key, true); document.body.appendChild(o);
-}
 // trade screenshots are stored as they are: no resizing, no JPEG re-encoding
 function originalImage(file) {
   return new Promise((res, rej) => {
@@ -2125,7 +2113,20 @@ function pageFolder(c, f) {
   $$("[data-g]", c).forEach(el => { el.onclick = () => openLightbox(folder, el.dataset.g); el.onkeydown = e => { if (e.key === "Enter") openLightbox(folder, el.dataset.g); }; });
 }
 
+function openShots(imgs, i) {
+  App.lightbox = { folder: "trade" };
+  const lb = $("#lightbox");
+  lb.style.zIndex = 1000;
+  lb.innerHTML = `<div class="lb-top"><span class="small">${i + 1} / ${imgs.length}</span><span class="spacer"></span><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
+    <div class="lb-stage" style="padding-bottom:16px"><button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
+      <img src="${esc(imgs[i])}" alt="Trade screenshot ${i + 1}"><button class="lb-nav" id="lb-next" ${i === imgs.length - 1 ? "disabled" : ""} aria-label="Next">›</button></div>`;
+  lb.classList.add("on");
+  $("#lb-prev").onclick = () => openShots(imgs, i - 1); $("#lb-next").onclick = () => openShots(imgs, i + 1); $("#lb-close").onclick = closeLightbox;
+  lb.onclick = e => { if (e.target === lb || e.target.classList.contains("lb-stage")) closeLightbox(); };
+  setupLightboxZoom(lb);
+}
 function openLightbox(folder, id, day) {
+  $("#lightbox").style.zIndex = "";
   const items = day ? premarketItems(day) : galleryItems(folder), i = items.findIndex(g => g.id === id); if (i < 0) return closeLightbox();
   const g = items[i], others = folder === "premarket" ? [] : FOLDERS.filter(f => f[2] !== folder);
   App.lightbox = { folder, id, day };
@@ -2152,18 +2153,46 @@ function openLightbox(folder, id, day) {
 // zoom: scroll wheel / trackpad pinch toward the cursor, drag to move, double-click to zoom in or reset
 function setupLightboxZoom(lb) {
   const img = lb.querySelector(".lb-stage img"), stage = lb.querySelector(".lb-stage"); if (!img) return;
-  let s = 1, tx = 0, ty = 0, drag = null, moved = false;
-  stage.insertAdjacentHTML("beforeend", `<div class="lb-zoomhint">Scroll to zoom · drag to move · double-click to reset</div>`);
-  const apply = () => { img.style.transform = s === 1 ? "" : `translate(${tx}px, ${ty}px) scale(${s})`; img.classList.toggle("zoomed", s > 1); };
+  let s = 1, tx = 0, ty = 0, drag = null, moved = false, holdUntil = 0;
+  stage.insertAdjacentHTML("beforeend", `<div class="lb-zoomhint"></div>`);
+  lb.querySelector("#lb-close").insertAdjacentHTML("beforebegin", `<button class="btn ghost lb-btn" id="lb-actual">100%</button>`);
+  const hint = stage.querySelector(".lb-zoomhint");
+  // screen pixels per image pixel when fitted (s = 1)
+  const fitRatio = () => img.naturalWidth ? Math.min(img.offsetWidth / img.naturalWidth, img.offsetHeight / img.naturalHeight) * (window.devicePixelRatio || 1) : 1;
+  const actual = () => 1 / fitRatio();   // value of s that shows the original pixels
+  const label = () => { hint.textContent = `${Math.round(s * fitRatio() * 100)}% · scroll to zoom · drag to move · double-click for 100%`; };
+  const apply = () => {
+    img.style.transform = s === 1 ? "" : `translate(${tx}px, ${ty}px) scale(${s})`; img.classList.toggle("zoomed", s > 1);
+    // at 100%, sit exactly on the screen's pixel grid so nothing is resampled
+    if (Math.abs(s - actual()) < 1e-6) {
+      const d = window.devicePixelRatio || 1, r = img.getBoundingClientRect(), k = fitRatio() / d;
+      const ox = (r.width - img.naturalWidth * k * s) / 2, oy = (r.height - img.naturalHeight * k * s) / 2;
+      tx += Math.round((r.left + ox) * d) / d - (r.left + ox); ty += Math.round((r.top + oy) * d) / d - (r.top + oy);
+      img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    }
+    label();
+  };
   const zoomAt = (cx, cy, ns) => {
-    ns = Math.min(8, Math.max(1, ns)); const r = img.getBoundingClientRect(), bx = r.left - tx, by = r.top - ty;
+    ns = Math.min(Math.max(8, actual() * 4), Math.max(Math.min(1, actual()), ns));
+    const r = img.getBoundingClientRect(), bx = r.left - tx, by = r.top - ty;
     const lx = (cx - bx - tx) / s, ly = (cy - by - ty) / s; s = ns;
     if (s === 1) { tx = 0; ty = 0; } else { tx = cx - bx - s * lx; ty = cy - by - s * ly; }
     apply();
   };
-  stage.addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))); }, { passive: false });
-  img.addEventListener("dblclick", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, s > 1 ? 1 : 2.5); });
-  img.addEventListener("mousedown", e => { if (s === 1 || e.button !== 0) return; e.preventDefault(); drag = { x: e.clientX - tx, y: e.clientY - ty }; moved = false; img.classList.add("dragging"); });
+  const centre = () => { const r = stage.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  stage.addEventListener("wheel", e => {
+    e.preventDefault();
+    if (Date.now() < holdUntil) return;
+    let ns = s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+    const one = actual();
+    // stop at 100% when the scroll passes it
+    if (Math.abs(s - one) > 1e-6 && (s - one) * (ns - one) <= 0) { ns = one; holdUntil = Date.now() + 350; }
+    zoomAt(e.clientX, e.clientY, ns);
+  }, { passive: false });
+  img.addEventListener("dblclick", e => { e.preventDefault(); const one = actual(); zoomAt(e.clientX, e.clientY, Math.abs(s - 1) > 1e-6 ? 1 : Math.abs(one - 1) > 0.01 ? one : 2.5); });
+  lb.querySelector("#lb-actual").onclick = () => zoomAt(...centre(), actual());
+  img.complete ? label() : img.addEventListener("load", label);
+  img.addEventListener("mousedown", e => { if (s <= 1 && s <= actual() || e.button !== 0) return; e.preventDefault(); drag = { x: e.clientX - tx, y: e.clientY - ty }; moved = false; img.classList.add("dragging"); });
   const mm = e => { if (!drag) return; tx = e.clientX - drag.x; ty = e.clientY - drag.y; moved = true; apply(); };
   const mu = () => { if (!drag) return; drag = null; img.classList.remove("dragging"); };
   window.addEventListener("mousemove", mm); window.addEventListener("mouseup", mu);
