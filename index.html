@@ -2132,9 +2132,11 @@ function openLightbox(folder, id, day) {
   App.lightbox = { folder, id, day };
   const lb = $("#lightbox");
   lb.innerHTML = `<div class="lb-top"><span class="small">${i + 1} / ${items.length}</span><span class="spacer"></span>
+      <button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
+      <button class="lb-nav" id="lb-next" ${i === items.length - 1 ? "disabled" : ""} aria-label="Next">›</button>
       ${others.length ? `<select class="sel lb-sel" id="lb-move" aria-label="Move to folder"><option value="">Move to…</option>${others.map(f => `<option value="${f[2]}">${esc(f[1])}</option>`).join("")}</select>` : `<span class="small" style="color:#bbb">Pre-market · ${esc(fmtDate(g.date))}</span>`}<button class="btn ghost lb-btn danger" id="lb-del">Delete</button><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
-    <div class="lb-stage"><button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
-      <img src="${esc(Store.gallerySrc(g))}" alt="${esc(g.caption || "Screenshot")}"><button class="lb-nav" id="lb-next" ${i === items.length - 1 ? "disabled" : ""} aria-label="Next">›</button></div>
+    <div class="lb-stage">
+      <img src="${esc(Store.gallerySrc(g))}" alt="${esc(g.caption || "Screenshot")}"></div>
     <div class="lb-bottom"><input type="date" class="inp" id="lb-date" value="${esc(g.date || "")}" aria-label="Date"><input class="inp" id="lb-cap" value="${esc(g.caption || "")}" placeholder="Add a note — setup, what made it A+, what you saw at entry…" aria-label="Note"></div>`;
   lb.classList.add("on");
   const go = d => { const n = items[i + d]; if (n) openLightbox(folder, n.id, day); };
