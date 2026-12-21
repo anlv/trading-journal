@@ -1893,7 +1893,7 @@ function openTrade(id, list) {
     show("Saving…");
     let ok = 0;
     for (const f of imgs) {
-      try { const img = await compressImage(f); save([...shotsNow(), img]); ok++; } catch (e) { console.warn("screenshot", f.type, f.size, e); }
+      try { const img = await originalImage(f); save([...shotsNow(), img]); ok++; } catch (e) { console.warn("screenshot", f.type, f.size, e); }
     }
     show(ok < imgs.length ? `Couldn't read ${imgs.length - ok} image(s). Try again or upload the file.` : "");
     return ok;
@@ -1925,11 +1925,33 @@ function recomputeSoft() { clearTimeout(softTimer); softTimer = setTimeout(() =>
 const shotList = v => Array.isArray(v) ? v : v ? [v] : [];
 function viewShot(src) {
   const o = document.createElement("div");
-  o.style.cssText = "position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:16px;cursor:zoom-out";
-  const im = new Image(); im.src = src; im.style.cssText = "max-width:96vw;max-height:94vh"; o.appendChild(im);
+  o.style.cssText = "position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:16px;overflow:auto;cursor:zoom-out";
+  const im = new Image(); im.src = src; o.appendChild(im);
+  // click the picture to switch between fit-to-screen and actual pixels
+  let full = false;
+  const size = () => { im.style.cssText = full ? `width:${im.naturalWidth / (window.devicePixelRatio || 1)}px;max-width:none;margin:auto;cursor:zoom-out` : "max-width:96vw;max-height:94vh;cursor:zoom-in"; o.style.placeItems = full ? "start" : "center"; };
+  size(); im.onclick = e => { e.stopPropagation(); full = !full; size(); };
   const key = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   const close = () => { o.remove(); window.removeEventListener("keydown", key, true); };
   o.onclick = close; window.addEventListener("keydown", key, true); document.body.appendChild(o);
+}
+// trade screenshots are stored as they are: no resizing, no JPEG re-encoding
+function originalImage(file) {
+  return new Promise((res, rej) => {
+    const fail = () => rej(new Error("Image could not be decoded"));
+    const reader = new FileReader(); reader.onerror = fail;
+    reader.onload = () => {
+      const img = new Image(); img.onerror = fail;
+      img.onload = () => {
+        if (/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) return res(reader.result);
+        // formats such as BMP: convert to lossless PNG at full size
+        const cv = document.createElement("canvas"); cv.width = img.width; cv.height = img.height;
+        cv.getContext("2d").drawImage(img, 0, 0); res(cv.toDataURL("image/png"));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 function compressImage(file) {
   return new Promise((res, rej) => {
