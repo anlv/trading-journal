@@ -366,7 +366,6 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:60
 .inst-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .inst-line{margin:10px 0 6px;font-size:13px;padding:9px 11px;border-radius:10px;background:var(--accent-soft);color:var(--text-2)}
 </style>
-<script data-goatcounter="https://drozier.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </head>
 <body>
 <div class="loading" id="loading">Loading your journal…</div>
@@ -649,7 +648,7 @@ const Core = (() => {
   function buildTrades(fills, settings = {}) {
     const groups = {};
     fills.forEach((f, idx) => {
-      const g = f.a + "|" + f.s;
+      const g = f.a + "|" + f.s + (f.pos ? "|" + f.pos : "");
       (groups[g] = groups[g] || []).push({ ...f, _i: idx });
     });
     const trades = [];
@@ -659,7 +658,7 @@ const Core = (() => {
       const pv = pointValue(list[0].s, settings.instruments);
       const start = (f, dir) => {
         cur = {
-          account: f.a, symbol: f.s, root: rootOf(f.s), dir, side: dir > 0 ? "Long" : "Short",
+          account: f.a, symbol: f.s, root: f.pos ? f.s : rootOf(f.s), mt5: !!f.pos, dir, side: dir > 0 ? "Long" : "Short",
           entryTime: f.t, exitTime: null, fills: [], entryQty: 0, entryNotional: 0,
           exitQty: 0, exitNotional: 0, gross: 0, maxPos: 0, commImported: null, pv, firstKey: f.k
         };
@@ -672,7 +671,7 @@ const Core = (() => {
       };
       const finish = () => {
         const t = cur;
-        t.qty = t.maxPos;
+        t.qty = +t.maxPos.toFixed(8);
         t.entry = t.entryNotional / t.entryQty;
         t.exit = t.exitQty ? t.exitNotional / t.exitQty : null;
         t.points = t.exit !== null ? (t.exit - t.entry) * t.dir : 0;
@@ -699,10 +698,11 @@ const Core = (() => {
         while (rem > 1e-9 && lots.length) {
           const lot = lots[0];
           const used = Math.min(rem, lot.q);
-          cur.gross += (f.p - lot.p) * cur.dir * used * pv;
+          if (f.pl === undefined) cur.gross += (f.p - lot.p) * cur.dir * used * pv;
           lot.q -= used; rem -= used;
           if (lot.q <= 1e-9) lots.shift();
         }
+        if (f.pl !== undefined) cur.gross += f.pl * (closeQty / f.q);
         addFillPart(f, closeQty, false);
         pos += dir * closeQty;
         q -= closeQty;
@@ -972,7 +972,8 @@ const fmt$ = (v, dec = 2) => { if (v === null || v === undefined || isNaN(v)) re
 const fmt$k = v => Math.abs(v) >= 10000 ? (v < 0 ? "-" : "") + curSym() + (Math.abs(v) / 1000).toFixed(1) + "k" : fmt$(v, Math.abs(v) >= 1000 ? 0 : 2);
 const fmtPct = v => (v === null || v === undefined || isNaN(v)) ? "—" : (v * 100).toFixed(1) + "%";
 const fmtNum = (v, d = 2) => (v === null || v === undefined || isNaN(v)) ? "—" : v === Infinity ? "∞" : (+v).toFixed(d);
-const fmtPts = v => (v >= 0 ? "+" : "") + (+v).toFixed(2);
+const fmtPx = v => (v === null || v === undefined || isNaN(v)) ? "—" : (+v).toFixed(5).replace(/0{1,3}$/, "");
+const fmtPts = v => (v >= 0 ? "+" : "") + (Math.abs(v) < 1 ? fmtPx(v) : (+v).toFixed(2));
 const fmtR = v => v === null || v === undefined ? "—" : (v >= 0 ? "+" : "") + v.toFixed(2) + "R";
 const plClass = v => v > 0 ? "win" : v < 0 ? "loss" : "";
 const fmtDur = s => { s = Math.round(s); if (s < 60) return s + "s"; if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s"; return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"; };
@@ -1307,8 +1308,8 @@ const COLS = {
   symbol: ["Symbol", t => esc(t.symbol), "symbol"],
   side: ["Side", t => `<span class="side-tag ${t.dir > 0 ? "L" : "S"}">${t.side.toUpperCase()}</span>`, "dir"],
   qty: ["Qty", t => t.qty, "qty", "r"],
-  entry: ["Entry", t => fmtNum(t.entry), "entry", "r"],
-  exit: ["Exit", t => t.exit !== null ? fmtNum(t.exit) : "open", "exit", "r"],
+  entry: ["Entry", t => fmtPx(t.entry), "entry", "r"],
+  exit: ["Exit", t => t.exit !== null ? fmtPx(t.exit) : "open", "exit", "r"],
   points: ["Points", t => `<span class="${plClass(t.points)}">${fmtPts(t.points)}</span>`, "points", "r"],
   r: ["R", t => `<span class="${plClass(t.r)}">${fmtR(t.r)}</span>`, "r", "r"],
   net: ["Net P&L", t => t.open ? '<span class="muted">open</span>' : `<b class="${plClass(t.net)}">${fmt$(t.net)}</b>`, "net", "r"],
@@ -1798,8 +1799,8 @@ function restoreBackup(file) {
 }
 function exportTradesCSV(trades) {
   const q = v => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ["Date", "Account", "Symbol", "Side", "Qty", "Entry time", "Exit time", "Entry", "Exit", "Points", "Gross", "Commission", "Net", "R", "Setup", "Mistakes", "Followed plan", "Emotion", "Grade", "Notes"];
-  const rows = trades.filter(t => !t.open).map(t => [t.date, t.account, t.symbol, t.side, t.qty, t.entryTime, t.exitTime, t.entry.toFixed(2), t.exit.toFixed(2), t.points.toFixed(2), t.gross.toFixed(2), t.commission.toFixed(2), t.net.toFixed(2), t.r === null ? "" : t.r.toFixed(2), setupName(t.ann.setup), (t.ann.mistakes || []).join("; "), t.ann.followed === true ? "Yes" : t.ann.followed === false ? "No" : "", t.ann.emotion || "", gradeOf(t.ann) || "", t.ann.notes || ""].map(q).join(","));
+  const head = ["Date", "Account", "Symbol", "Side", "Qty", "Entry time", "Exit time", "Entry", "Exit", "Points", "Gross", "Commission", "Net", "R", "Setup", "Mistakes", "Followed plan", "Emotion", "Grade", "Notes", "Position"];
+  const rows = trades.filter(t => !t.open).map(t => [t.date, t.account, t.symbol, t.side, t.qty, t.entryTime, t.exitTime, +t.entry.toFixed(5), +t.exit.toFixed(5), +t.points.toFixed(5), t.gross.toFixed(2), t.commission.toFixed(2), t.net.toFixed(2), t.r === null ? "" : t.r.toFixed(2), setupName(t.ann.setup), (t.ann.mistakes || []).join("; "), t.ann.followed === true ? "Yes" : t.ann.followed === false ? "No" : "", t.ann.emotion || "", gradeOf(t.ann) || "", t.ann.notes || "", t.mt5 ? t.fills[0].o : ""].map(q).join(","));
   offerDownload("trades-" + isoD(new Date()) + ".csv", [head.join(","), ...rows].join("\n"), "text/csv");
 }
 
@@ -1834,8 +1835,8 @@ function openTrade(id, list) {
       <div><div class="k">Points</div><div class="v ${plClass(t.points)}">${fmtPts(t.points)}</div></div>
       <div><div class="k">R-multiple</div><div class="v ${plClass(t.r)}">${fmtR(t.r)}</div></div>
       <div><div class="k">Contracts</div><div class="v">${t.qty}</div></div>
-      <div><div class="k">Avg entry</div><div class="v">${fmtNum(t.entry)}</div></div>
-      <div><div class="k">Avg exit</div><div class="v">${t.exit !== null ? fmtNum(t.exit) : "—"}</div></div>
+      <div><div class="k">Avg entry</div><div class="v">${fmtPx(t.entry)}</div></div>
+      <div><div class="k">Avg exit</div><div class="v">${t.exit !== null ? fmtPx(t.exit) : "—"}</div></div>
       <div><div class="k">Duration</div><div class="v">${fmtDur(t.duration)}</div></div>
       <div><div class="k">Gross P&L</div><div class="v">${fmt$(t.gross)}</div></div>
       <div><div class="k">Commission</div><div class="v">${fmt$(t.commission)}</div></div>
@@ -1851,7 +1852,7 @@ function openTrade(id, list) {
     <label class="f">Notes<textarea id="tr-notes" placeholder="Why did I take it? What did I see on the chart? What would I do differently?">${esc(a.notes || "")}</textarea></label>
     <div class="f"><span class="small" style="font-weight:600;color:var(--text-2)">Chart screenshot</span><div class="shot" id="tr-shot" tabindex="0">Loading…</div><input type="file" id="tr-shot-file" accept="image/*" hidden></div>
     <div class="f"><span class="small" style="font-weight:600;color:var(--text-2)">Executions</span><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Time</th><th>Side</th><th class="r">Qty</th><th class="r">Price</th><th>Order #</th></tr></thead><tbody>
-      ${t.fills.map(f => `<tr><td>${timeOf(f.t)}</td><td>${f.side === "B" ? "Buy" : "Sell"}</td><td class="r">${f.q}</td><td class="r">${fmtNum(f.p)}</td><td class="muted">${esc(f.o)}</td></tr>`).join("")}</tbody></table></div></div>
+      ${t.fills.map(f => `<tr><td>${timeOf(f.t)}</td><td>${f.side === "B" ? "Buy" : "Sell"}</td><td class="r">${f.q}</td><td class="r">${fmtPx(f.p)}</td><td class="muted">${esc(f.o)}</td></tr>`).join("")}</tbody></table></div></div>
     <div class="row"><span class="spacer"></span><button class="btn danger" id="tr-del">Delete trade</button></div>
   </div>`;
   $("#drawer").classList.add("on"); $("#scrim").classList.add("on");
@@ -1976,32 +1977,42 @@ function commitFills(fresh, nTrades) {
   }
   pending = null; closeModal();
   const last = fresh.map(f => f.t).sort().pop(); if (last) App.calMonth = last.slice(0, 7);
-  recompute(); UI.toast(`Imported ${nTrades} trade${nTrades === 1 ? "" : "s"}`); try { if (nTrades > 0 && window.goatcounter && window.goatcounter.count) window.goatcounter.count({ path: "trades-imported", title: "Trades imported", event: true }); } catch (e) {} if (nTrades > 0 && window.instAfterImport) instAfterImport();
+  recompute(); UI.toast(`Imported ${nTrades} trade${nTrades === 1 ? "" : "s"}`); if (nTrades > 0 && window.instAfterImport) instAfterImport();
 }
 function manualForm() {
-  const now = new Date(); const local = isoD(now) + "T" + String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
-  const accts = [...new Set(App.trades.map(t => t.account))];
+  const now = new Date(); const local = isoD(now) + "T" + String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0") + ":00";
+  const accts = [...new Set(App.fills.map(f => f.a))].sort();
+  const F = (label, id, extra = 'inputmode="decimal"') => `<label class="f">${label}<input class="inp" id="${id}" ${extra}></label>`;
+  const time = `type="datetime-local" step="1" value="${local}"`;
   $("#imp-body").innerHTML = `<div class="kv" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-    <label class="f">Account<input class="inp" id="m-acct" value="${esc(accts[0] || "Default")}"></label>
-    <label class="f">Symbol<input class="inp" id="m-sym" value="ESZ6" placeholder="ESZ6"></label>
-    <label class="f">Side<select class="sel" id="m-side"><option value="B">Long</option><option value="S">Short</option></select></label>
-    <label class="f">Contracts<input class="inp" id="m-qty" value="1" inputmode="decimal"></label>
-    <label class="f">Entry time<input type="datetime-local" step="1" class="inp" id="m-et" value="${local}"></label>
-    <label class="f">Entry price<input class="inp" id="m-ep" inputmode="decimal"></label>
-    <label class="f">Exit time<input type="datetime-local" step="1" class="inp" id="m-xt" value="${local}"></label>
-    <label class="f">Exit price<input class="inp" id="m-xp" inputmode="decimal"></label>
-    <label class="f">Total commission (optional)<input class="inp" id="m-comm" inputmode="decimal" placeholder="uses Settings if blank"></label></div>
+    <label class="f">Account<select class="sel" id="m-acct-sel"><option value="">— Choose an account —</option>${accts.map(a => `<option value="a:${esc(a)}">${esc(a)}</option>`).join("")}<option value="new">+ New account…</option></select>
+      <input class="inp" id="m-acct" placeholder="New account name" style="display:none;margin-top:6px"></label>
+    ${F("Position (optional)", "m-pos", 'inputmode="numeric"')}
+    ${F("Symbol", "m-sym", 'placeholder="XAUUSD"')}
+    <label class="f">Type<select class="sel" id="m-side"><option value="B">Buy</option><option value="S">Sell</option></select></label>
+    ${F("Volume", "m-qty")}${F("Profit (P&L)", "m-pl")}
+    ${F("Entry time", "m-et", time)}${F("Entry price", "m-ep")}
+    ${F("Exit time", "m-xt", time)}${F("Exit price", "m-xp")}
+    ${F("Commission (negative = cost)", "m-comm", 'placeholder="0"')}${F("Swap (negative = cost)", "m-swap", 'placeholder="0"')}</div>
     <div class="row"><span class="spacer"></span><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="m-go">Add trade</button></div>`;
+  $("#m-acct-sel").onchange = e => { $("#m-acct").style.display = e.target.value === "new" ? "" : "none"; };
   $("#m-go").onclick = () => {
     const g = id => $("#" + id).value.trim();
-    const qty = +g("m-qty"), ep = +g("m-ep"), xp = +g("m-xp"), side = g("m-side");
-    const et = Core.parseTime(g("m-et")), xt = Core.parseTime(g("m-xt"));
-    if (!(qty > 0) || !(ep > 0) || !(xp > 0) || !et || !xt || !g("m-sym")) { UI.toast("Fill in symbol, contracts, times and prices"); return; }
+    const pick = g("m-acct-sel"), acct = pick.startsWith("a:") ? pick.slice(2) : pick === "new" ? g("m-acct") : "";
+    const q = Core.num(g("m-qty")), ep = Core.num(g("m-ep")), xp = Core.num(g("m-xp")), pl = Core.num(g("m-pl"));
+    const com = g("m-comm") === "" ? 0 : Core.num(g("m-comm")), swap = g("m-swap") === "" ? 0 : Core.num(g("m-swap"));
+    const et = Core.parseTime(g("m-et")), xt = Core.parseTime(g("m-xt")), sym = g("m-sym").toUpperCase(), side = g("m-side");
+    if (!acct) { UI.toast("Choose an account"); return; }
+    if (!sym || !(q > 0) || !(ep > 0) || !(xp > 0) || !et || !xt || [pl, com, swap].some(isNaN)) { UI.toast("Fill in symbol, volume, times, prices and profit"); return; }
     if (xt < et) { UI.toast("Exit time is before entry time"); return; }
-    const comm = g("m-comm") === "" ? null : Math.abs(+g("m-comm")) / 2;
-    const acct = g("m-acct") || "Default", sym = g("m-sym").toUpperCase(), o = "manual-" + uid();
-    const mk = (sd, p, t) => ({ k: Core.hash([acct, sym, sd, qty, p, t, o].join("|")), a: acct, s: sym, side: sd, q: qty, p, t, o, c: comm });
-    commitFills([mk(side, ep, et), mk(side === "B" ? "S" : "B", xp, xt)], 1);
+    const pos = g("m-pos") || "manual-" + uid();
+    if (App.fills.some(f => f.a === acct && f.pos === pos)) { UI.toast("This position is already in that account"); return; }
+    const base = [acct, "mt5", pos, sym, side, q, ep, xp, et, xt, pl].join("|") + "|#1";
+    const common = { a: acct, s: sym, q, o: pos, pos, man: 1 };
+    commitFills([
+      { ...common, k: Core.hash(base + "|in"), side, p: ep, t: et, c: 0 },
+      { ...common, k: Core.hash(base + "|out"), side: side === "B" ? "S" : "B", p: xp, t: xt, c: -(com + swap) || 0, pl }
+    ], 1);
   };
 }
 
@@ -2587,10 +2598,81 @@ const Imp = (() => {
     return out;
   }
 
+  /* ---------- MetaTrader 5 (Positions history) ---------- */
+  // the same 13 columns pasted or saved without the header line
+  function mt5Bare(rows) {
+    const k = rows.findIndex(r => r.some(Boolean)), r = rows[k] || [];
+    const stamp = v => /^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}/.test(v || "");
+    if (r.length !== 13 || !stamp(r[0]) || !stamp(r[8]) || !/^\d+$/.test(r[1]) || !/^(buy|sell)$/i.test(r[3])) return null;
+    return { i: k - 1, bare: true, et: 0, pos: 1, sym: 2, type: 3, vol: 4, ep: 5, xt: 8, xp: 9, com: 10, swap: 11, pl: 12 };
+  }
+  function mt5Header(rows) {
+    for (let i = 0; i < Math.min(rows.length, 60); i++) {
+      const h = rows[i].map(norm), all = k => h.reduce((a, x, j) => (x === k ? a.concat(j) : a), []);
+      const time = all("time"), price = all("price");
+      if (time.length === 2 && price.length === 2 && ["position", "symbol", "type", "volume", "profit"].every(k => h.includes(k)))
+        return { i, pos: h.indexOf("position"), sym: h.indexOf("symbol"), type: h.indexOf("type"), vol: h.indexOf("volume"),
+          et: time[0], xt: time[1], ep: price[0], xp: price[1], com: h.indexOf("commission"), swap: h.indexOf("swap"), pl: h.indexOf("profit") };
+    }
+    return mt5Bare(rows);
+  }
+  function analyzeMT5(rows, c, opts) {
+    const out = { fills: [], skipped: 0, warnings: [], needsMap: false, needsDate: false, headers: c.bare ? [] : rows[c.i], headerRow: c.i, mode: "trades", map: {}, source: "mt5", samples: [] };
+    const acctRow = rows.slice(0, Math.max(c.i, 0)).find(r => /^account:?$/i.test(r[0] || ""));
+    const account = (opts.accountOverride || (acctRow && (acctRow.slice(1).find(Boolean) || "").split(" ")[0]) || "MT5").trim();
+    const occ = {};
+    for (let i = c.i + 1; i < rows.length; i++) {
+      const r = rows[i], filled = r.filter(Boolean).length;
+      if (!filled) continue;
+      if (filled === 1) break;   // next section of a full report (Orders, Deals)
+      const g = k => (k < 0 ? "" : String(r[k] ?? "").trim());
+      const type = g(c.type).toLowerCase(), q = num(g(c.vol)), ep = num(g(c.ep)), xp = num(g(c.xp)), pl = num(g(c.pl));
+      const et = parseTime(g(c.et)), xt = parseTime(g(c.xt)), symbol = g(c.sym).toUpperCase(), pos = g(c.pos);
+      if (!/^(buy|sell)$/.test(type) || !symbol || !pos || !(q > 0) || !(ep > 0) || !(xp > 0) || isNaN(pl) || !et || !xt) { out.skipped++; continue; }
+      // MT5 reports costs as negative numbers; the journal stores a cost as positive (net = gross - cost)
+      const cost = -((num(g(c.com)) || 0) + (num(g(c.swap)) || 0)) || 0;
+      const side = type === "buy" ? "B" : "S";
+      const ck = [account, "mt5", pos, symbol, side, q, ep, xp, et, xt, pl].join("|");
+      occ[ck] = (occ[ck] || 0) + 1;
+      const base = ck + "|#" + occ[ck], common = { a: account, s: symbol, q, o: pos, pos };
+      out.fills.push({ ...common, k: hash(base + "|in"), side, p: ep, t: et, c: 0 });
+      out.fills.push({ ...common, k: hash(base + "|out"), side: side === "B" ? "S" : "B", p: xp, t: xt, c: cost, pl });
+    }
+    if (!out.fills.length) out.warnings.push("Read the MT5 file but found no closed buy/sell positions in it.");
+    return out;
+  }
+
+  /* ---------- this journal's own "export trades" CSV ---------- */
+  const OWN = ["account", "symbol", "side", "qty", "entrytime", "exittime", "entry", "exit", "gross", "commission"];
+  function analyzeOwn(rows, opts) {
+    const h = rows[0].map(norm), at = k => h.indexOf(k);
+    const out = { fills: [], skipped: 0, warnings: [], needsMap: false, needsDate: false, headers: rows[0], headerRow: 0, mode: "trades", map: {}, source: "own", samples: [] };
+    const occ = {};
+    for (const r of rows.slice(1)) {
+      if (!r.some(Boolean)) continue;
+      const g = k => (at(k) < 0 ? "" : String(r[at(k)] ?? "").trim());
+      const account = (opts.accountOverride || g("account") || "Default").trim(), symbol = g("symbol").toUpperCase();
+      const side = /^long$/i.test(g("side")) ? "B" : /^short$/i.test(g("side")) ? "S" : null;
+      const q = num(g("qty")), ep = num(g("entry")), xp = num(g("exit")), pl = num(g("gross")), cost = num(g("commission")) || 0;
+      const et = parseTime(g("entrytime")), xt = parseTime(g("exittime"));
+      if (!symbol || !side || !(q > 0) || !(ep > 0) || !(xp > 0) || isNaN(pl) || !et || !xt) { out.skipped++; continue; }
+      const id = g("position"), ck = [account, "mt5", id, symbol, side, q, ep, xp, et, xt, pl].join("|");
+      occ[ck] = (occ[ck] || 0) + 1;
+      const base = ck + "|#" + occ[ck], pos = id || "exp-" + hash(base);
+      const common = { a: account, s: symbol, q, o: pos, pos };
+      out.fills.push({ ...common, k: hash(base + "|in"), side, p: ep, t: et, c: 0 });
+      out.fills.push({ ...common, k: hash(base + "|out"), side: side === "B" ? "S" : "B", p: xp, t: xt, c: cost, pl });
+    }
+    return out;
+  }
+
   /* ---------- main ---------- */
   // opts: { fallbackDate, accountOverride, saved: {sig: {mode,map}}, manual: {headerRow, mode, map} }
   function analyze(text, opts = {}) {
     const rows = parseCSV(text);
+    if (!opts.manual && rows[0] && OWN.every(k => rows[0].map(norm).includes(k))) return analyzeOwn(rows, opts);
+    const mt5 = !opts.manual && mt5Header(rows);
+    if (mt5) return analyzeMT5(rows, mt5, opts);
     if (!opts.manual && isTOS(rows)) return analyzeTOS(rows, opts);
     if (!opts.manual && isVEST(rows)) return analyzeVEST(rows, opts);
     const out = { fills: [], skipped: 0, warnings: [], needsMap: false, needsDate: false, headers: [], headerRow: 0, mode: "fills", map: {}, source: "auto", samples: [] };
@@ -2687,6 +2769,10 @@ const Imp = (() => {
 
 /* ===== Public edition: import screen with built-in how-to guide ===== */
 const PLATFORM_GUIDES = {
+  mt5: ["MetaTrader 5", [
+    "Open the <b>History</b> tab, right-click → <b>Positions</b>, and pick the date range.",
+    "Save the report, then keep the <b>Positions</b> table as a CSV (open the report in Excel and save as CSV).",
+    "P&L comes straight from the <b>Profit</b> column, plus Commission and Swap. No $ per point setting is needed."]],
   rithmic: ["Rithmic R Trader Pro", [
     "Open <b>Orders History</b> (or <b>Recent Orders</b> for today) and pick your account and date.",
     "In <b>Completed Orders</b>, right-click the column headers → <b>Add/Remove columns</b> and make sure Buy/Sell, Symbol, <b>Qty Filled</b>, <b>Avg Fill Price</b> and <b>Update Time</b> are shown.",
@@ -2735,7 +2821,9 @@ function openImport(tab = "csv") {
   $("#imp-body").innerHTML = `<details id="guide-d" ${open ? "open" : ""}><summary style="cursor:pointer;font-weight:600">How to import your trades</summary><div id="guide-box">${guideHTML()}</div></details>
     <div class="drop" id="drop"><b>Drop CSV files here</b><div class="small muted">or click to choose files</div><input type="file" id="imp-file" accept=".csv,.txt,.tsv,text/csv,text/plain" multiple hidden></div>
     <details><summary style="cursor:pointer;font-size:13px" class="t2">Or paste the CSV text</summary><textarea id="imp-paste" placeholder="Paste exported CSV here" style="margin-top:8px;font-family:ui-monospace,monospace;font-size:12px"></textarea><button class="btn" id="imp-paste-go" style="margin-top:8px">Read pasted text</button></details>
-    <div class="row"><label class="f" style="flex:1">Account name (optional)<input class="inp" id="imp-acct" placeholder="Use the account from the file"></label>
+    <div class="row"><label class="f" style="flex:1">Account
+        <select class="sel" id="imp-acct-sel"><option value="">— Choose an account —</option>${[...new Set(App.fills.map(f => f.a))].sort().map(a => `<option value="a:${esc(a)}">${esc(a)}</option>`).join("")}<option value="new">+ New account…</option><option value="file">Use the account in the file</option></select>
+        <input class="inp" id="imp-acct" placeholder="New account name" style="display:none;margin-top:6px"></label>
       <label class="f" id="imp-date-wrap" style="flex:1;display:none">Trade date (file has times only)<input type="date" class="inp" id="imp-date" value="${isoD(new Date())}"></label></div>
     <div id="imp-preview"></div>`;
   const bindGuide = () => {
@@ -2751,7 +2839,13 @@ function openImport(tab = "csv") {
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); readFiles([...e.dataTransfer.files]); };
   fi.onchange = () => { readFiles([...fi.files]); fi.value = ""; };
   $("#imp-paste-go").onclick = () => { const t = $("#imp-paste").value; if (t.trim()) { pending = null; analyze([{ name: "Pasted text", text: t }]); } };
-  $("#imp-acct").onchange = () => pending && analyze(pending.sources);
+  $("#imp-acct").oninput = () => pending && analyze(pending.sources);
+  $("#imp-acct-sel").onchange = e => {
+    const isNew = e.target.value === "new", box = $("#imp-acct");
+    box.style.display = isNew ? "" : "none";
+    if (isNew) box.focus();
+    if (pending) analyze(pending.sources);
+  };
   $("#imp-date").onchange = () => pending && analyze(pending.sources);
 }
 async function readFiles(files) {
@@ -2785,7 +2879,9 @@ function mappingUI(src, r, banner) {
   draw();
 }
 function analyze(sources, manualBySource = {}) {
-  const base = { accountOverride: $("#imp-acct").value.trim() || null, fallbackDate: $("#imp-date").value, saved: settings().colMaps || {} };
+  const pick = $("#imp-acct-sel").value;
+  const chosen = pick.startsWith("a:") ? pick.slice(2) : pick === "new" ? $("#imp-acct").value.trim() : "";
+  const base = { accountOverride: chosen || null, fallbackDate: $("#imp-date").value, saved: settings().colMaps || {} };
   const manual = { ...((pending && pending.manual) || {}), ...manualBySource };
   let fills = [], warnings = [], needsDate = false, mapNeeded = null, skipped = 0; const results = [];
   for (const s of sources) {
@@ -2799,12 +2895,33 @@ function analyze(sources, manualBySource = {}) {
   $("#imp-date-wrap").style.display = needsDate ? "flex" : "none";
   pending = { sources, fills, needsDate, results, manual };
   if (mapNeeded) { mappingUI(mapNeeded.s, mapNeeded.r, `I couldn't fully recognize the columns in <b>${esc(mapNeeded.s.name)}</b>. I've filled in my best guesses — check them and press “Use these columns”.`); return; }
+  if (pick !== "file" && !chosen) {
+    $("#imp-preview").innerHTML = `<div class="banner"><span>${pick === "new" ? "Type the new account name." : "Choose which account these trades belong to."}</span></div>`;
+    return;
+  }
   const existing = new Set(App.fills.map(f => f.k));
   // trades from one-trade-per-row files imported before Dec 2026 were keyed by row number: match those by content
   const fsig = f => [f.a, f.s, f.side, f.q, f.p, f.t].join("|"), legacy = {};
   for (const f of App.fills) if (/^T\d+$/.test(f.o || "")) legacy[fsig(f)] = (legacy[fsig(f)] || 0) + 1;
   const isLegacyDup = f => { if (!/^T\d+$/.test(f.o || "") || existing.has(f.k)) return false; const g = fsig(f); if (legacy[g] > 0) { legacy[g]--; return true; } return false; };
-  const seen = new Set(); const fresh = fills.filter(f => !existing.has(f.k) && !isLegacyDup(f) && !seen.has(f.k) && seen.add(f.k));
+  // same trade already in the journal under another Position or key (e.g. re-importing an export)
+  const tsig = (a, s, side, q, et, xt, pl) => [a, s, side, +q.toFixed(8), et, xt, pl.toFixed(2)].join("|");
+  const have = {};
+  for (const t of Core.buildTrades(App.fills, settings())) if (!t.open) { const g = tsig(t.account, t.symbol, t.dir > 0 ? "B" : "S", t.qty, t.entryTime, t.exitTime, t.gross); have[g] = (have[g] || 0) + 1; }
+  const groups = {};
+  for (const f of fills) if (f.pos) { const g = f.a + "|" + f.s + "|" + f.pos; (groups[g] = groups[g] || new Map()).set(f.k, f); }
+  const dup = new Set();
+  // exact matches claim their trade first
+  const list = Object.values(groups).map(m => [...m.values()]).sort((x, y) => y.every(f => existing.has(f.k)) - x.every(f => existing.has(f.k)));
+  for (const fs of list) {
+    const ins = fs.filter(f => f.pl === undefined), outs = fs.filter(f => f.pl !== undefined);
+    if (!ins.length || !outs.length) continue;
+    const g = tsig(fs[0].a, fs[0].s, ins[0].side, ins.reduce((n, f) => n + f.q, 0), ins.map(f => f.t).sort()[0], outs.map(f => f.t).sort().pop(), outs.reduce((n, f) => n + f.pl, 0));
+    if (have[g] > 0) { have[g]--; fs.forEach(f => dup.add(f.k)); }
+  }
+  const seen = new Set(); // a position typed in by hand is not imported a second time from a CSV
+  const typed = new Set(App.fills.filter(f => f.man).map(f => f.a + "|" + f.pos));
+  const fresh = fills.filter(f => !existing.has(f.k) && !isLegacyDup(f) && !dup.has(f.k) && !(f.pos && typed.has(f.a + "|" + f.pos)) && !seen.has(f.k) && seen.add(f.k));
   const st = settings();
   const preview = Core.enrich(Core.buildTrades([...App.fills, ...fresh], st), st, App.annMap);
   const freshKeys = new Set(fresh.map(f => f.k));
@@ -2814,7 +2931,7 @@ function analyze(sources, manualBySource = {}) {
   const first = results[0] && results[0].r;
   const fieldsList = first ? (first.mode === "trades" ? Imp.TRADE_FIELDS : Imp.FILL_FIELDS) : [];
   const colLine = first ? fieldsList.filter(([k]) => first.map[k] !== undefined).map(([k, l]) => `${esc(l.replace(/ \(.*\)/, ""))}: <b>${esc(first.headers[first.map[k]] || "column " + (first.map[k] + 1))}</b>`).join(" · ") : "";
-  const roots = [...new Set(newTrades.map(t => t.root))];
+  const roots = [...new Set(newTrades.filter(t => !t.mt5).map(t => t.root))];
   const unknown = roots.filter(r => !Core.POINT_VALUES[r] && !((st.instruments || {})[r] && +(st.instruments[r].pv) > 0));
   $("#imp-preview").innerHTML = `<div class="kv"><div><div class="k">Executions found</div><div class="v">${fills.length}</div></div><div><div class="k">New</div><div class="v">${fresh.length}</div></div><div><div class="k">Already imported</div><div class="v">${fills.length - fresh.length}</div></div>
     <div><div class="k">Trades</div><div class="v">${newTrades.length}</div></div><div><div class="k">Dates</div><div class="v small">${dates.length ? fmtDateShort(dates[0]) + (dates.length > 1 ? " – " + fmtDateShort(dates[dates.length - 1]) : "") : "—"}</div></div><div><div class="k">Net P&L</div><div class="v ${plClass(net)}">${fmt$(net)}</div></div></div>
@@ -2859,10 +2976,6 @@ const READING = [
       blurb: "A lightly fictionalized story of legendary speculator Jesse Livermore, first published in 1923. A hundred years later, the mistakes in it are still the ones traders make." }
   ]}
 ];
-const MY_BOOK = { title: "How Not To Lose", url: "https://mybook.to/HowNotToLose", review: "B0HRC74PVG", author: "D. Rozier", c: ["#0e1030", "#e0533f"],
-  sub: "A Day Trading Guide to Breaking the Break-Even Plateau",
-  blurb: "Written for traders stuck at break-even. It covers the psychology and discipline side of day trading, and lays out the mechanical E-mini futures system I trade — the same one this journal was built to track." };
-
 const amazonSearch = b => "https://www.amazon.com/s?k=" + encodeURIComponent(b.title + " " + b.author.replace(/\s*\(.*\)/, ""));
 function bookCover(b) {
   const longest = Math.max(...b.title.split(/\s+/).map(w => w.length));
@@ -2875,16 +2988,6 @@ function bookCard(b, extra = "") {
     <p class="bk-blurb">${esc(b.blurb)}</p>
     <a class="bk-link" href="${esc(b.url || amazonSearch(b))}" target="_blank" rel="noopener">Find it on Amazon →</a>${b.review ? `<div class="bk-review">Already read it? <a href="${esc(reviewURL(b.review))}" target="_blank" rel="noopener">Leave an honest review</a>. It helps the next break-even trader find it.</div>` : ""}</div></div>`;
 }
-// count Reading List link clicks in GoatCounter (events only, no personal data)
-document.addEventListener("click", e => {
-  const a = e.target.closest && e.target.closest(".bk-card a");
-  if (!a) return;
-  const card = a.closest(".bk-card"), title = (card.querySelector(".bk-title") || {}).textContent || "Book";
-  const mine = title.trim() === MY_BOOK.title, review = a.closest(".bk-review");
-  const path = review ? "book-review-click" : mine ? "book-amazon-click" : "reading-list-" + title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const label = review ? "How Not To Lose: review link" : mine ? "How Not To Lose: Amazon link" : "Reading List: " + title.trim();
-  try { if (window.goatcounter && window.goatcounter.count) window.goatcounter.count({ path, title: label, event: true }); } catch (err) {}
-}, true);
 // review form on the reader's own Amazon store (falls back to amazon.com)
 function reviewURL(asin) {
   const STORES = { GB: "co.uk", CA: "ca", AU: "com.au", DE: "de", FR: "fr", ES: "es", IT: "it", NL: "nl", IN: "in", JP: "co.jp", MX: "com.mx", BR: "com.br" };
@@ -2896,8 +2999,6 @@ function pageReading(c) {
   c.innerHTML = `<div class="t2" style="max-width:760px">Books that genuinely helped me as a trader, grouped by what they help with. If you're new, start with the mindset section — that's where most of us actually lose money.</div>
     ${READING.map(g => `<div><div class="bk-sec"><h3>${esc(g.group)}</h3><span class="small muted">${esc(g.note)}</span></div>
       <div class="bk-grid">${g.books.map(b => bookCard(b)).join("")}</div></div>`).join("")}
-    <div><div class="bk-sec"><h3>From the person who built this journal</h3></div>
-      <div class="bk-grid">${bookCard(MY_BOOK, `<div class="small t2" style="margin-top:2px">${esc(MY_BOOK.sub)}</div><span class="bk-disc">Full disclosure: this one's mine</span>`)}</div></div>
     <div class="small muted">These are plain Amazon links, not affiliate links, so I don't earn anything when you buy through them (my own book aside).</div>`;
 }
 
@@ -3118,6 +3219,7 @@ Autocorrect.init();
 })();
 
 function pvGuessed(r, i) {
+  if (App.trades.some(t => t.root === r && t.mt5)) return false;
   if (i && +i.pv > 0) return false;
   if (Core.POINT_VALUES[r]) return false;
   return App.trades.some(t => t.root === r && String(t.symbol || "").toUpperCase().replace(/\s+/g, "").replace(/[^A-Z0-9]/g, "") !== r);
