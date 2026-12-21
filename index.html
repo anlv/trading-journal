@@ -2273,7 +2273,22 @@ function restoreBackup(file) {
     const o = JSON.parse(txt);
     if (!o || o.app !== "trading-journal") throw new Error("Not a journal backup");
     let n = 0, imgs = 0;
-    for (const [d, doc] of Object.entries(o.days || {})) {
+    // a trade already here under other keys (e.g. imported from an export CSV) is not added twice;
+    // the backup's notes and screenshot move onto the existing trade
+    const trades = days => Core.buildTrades(Object.values(days || {}).flatMap(d => d.fills || []), settings()).filter(t => !t.open);
+    const sig = t => [t.account, t.symbol, t.dir, +t.qty.toFixed(8), t.entryTime, t.exitTime, t.gross.toFixed(2)].join("|");
+    const mine = Object.values(Store.state.days).flatMap(d => d.fills || []), have = new Set(mine.map(f => f.k));
+    const theirs = trades(o.days), theirKeys = new Set(theirs.flatMap(t => t.fills.map(f => f.k)));
+    const free = {};
+    for (const t of trades(Store.state.days)) if (!t.fills.every(f => theirKeys.has(f.k))) (free[sig(t)] = free[sig(t)] || []).push(t.id);
+    const skip = new Set(), alias = {};
+    for (const t of theirs) {
+      if (t.fills.some(f => have.has(f.k))) continue;
+      const id = (free[sig(t)] || []).shift();
+      if (id) { alias[t.id] = id; t.fills.forEach(f => skip.add(f.k)); }
+    }
+    for (const [d, raw] of Object.entries(o.days || {})) {
+      const doc = { ...raw, fills: (raw.fills || []).filter(f => !skip.has(f.k)), ann: Object.fromEntries(Object.entries(raw.ann || {}).map(([id, a]) => [alias[id] || id, a])) };
       const cur = Store.state.days[d];
       if (!cur) { Store.saveDay(d, doc); n++; continue; }
       const keys = new Set((cur.fills || []).map(f => f.k));
@@ -2281,7 +2296,7 @@ function restoreBackup(file) {
     }
     for (const [id, nt] of Object.entries(o.notes || {})) if (!Store.state.notes[id]) Store.saveNote(id, nt);
     for (const [id, g] of Object.entries(o.gallery || {})) if (Store.importGallery(id, g)) imgs++;
-    for (const [id, sh] of Object.entries(o.shots || {})) if (!Store.state.shots[id]) Store.saveShot(id, sh);
+    for (const [id, sh] of Object.entries(o.shots || {})) if (!Store.state.shots[alias[id] || id]) Store.saveShot(alias[id] || id, sh);
     if (o.settings && !Store.state.settings) Store.saveSettings(o.settings);
     recompute(); UI.toast(`Restored ${n} days${imgs ? " and " + imgs + " images" : ""}`);
   }).catch(e => UI.toast("Couldn't restore: " + e.message));
@@ -2976,6 +2991,7 @@ const READING = [
       blurb: "A lightly fictionalized story of legendary speculator Jesse Livermore, first published in 1923. A hundred years later, the mistakes in it are still the ones traders make." }
   ]}
 ];
+
 const amazonSearch = b => "https://www.amazon.com/s?k=" + encodeURIComponent(b.title + " " + b.author.replace(/\s*\(.*\)/, ""));
 function bookCover(b) {
   const longest = Math.max(...b.title.split(/\s+/).map(w => w.length));
