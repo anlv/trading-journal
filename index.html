@@ -2117,9 +2117,12 @@ function openShots(imgs, i) {
   App.lightbox = { folder: "trade" };
   const lb = $("#lightbox");
   lb.style.zIndex = 1000;
-  lb.innerHTML = `<div class="lb-top"><span class="small">${i + 1} / ${imgs.length}</span><span class="spacer"></span><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
-    <div class="lb-stage" style="padding-bottom:16px"><button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
-      <img src="${esc(imgs[i])}" alt="Trade screenshot ${i + 1}"><button class="lb-nav" id="lb-next" ${i === imgs.length - 1 ? "disabled" : ""} aria-label="Next">›</button></div>`;
+  lb.innerHTML = `<div class="lb-top"><span class="small">${i + 1} / ${imgs.length}</span><span class="spacer"></span>
+    <button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
+    <button class="lb-nav" id="lb-next" ${i === imgs.length - 1 ? "disabled" : ""} aria-label="Next">›</button>
+    <button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
+    <div class="lb-stage" style="padding-bottom:16px">
+      <img src="${esc(imgs[i])}" alt="Trade screenshot ${i + 1}"></div>`;
   lb.classList.add("on");
   $("#lb-prev").onclick = () => openShots(imgs, i - 1); $("#lb-next").onclick = () => openShots(imgs, i + 1); $("#lb-close").onclick = closeLightbox;
   lb.onclick = e => { if (e.target === lb || e.target.classList.contains("lb-stage")) closeLightbox(); };
