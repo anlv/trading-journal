@@ -545,7 +545,7 @@ const Core = (() => {
     if (/^[\d.,]+-$/.test(s)) s = "-" + s.slice(0, -1);
     const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
     // European style (1.234,56 or 12,5): comma is the decimal mark. A lone "1,234" stays US thousands.
-    if (lc > -1 && ld < lc && !(ld === -1 && /^-?\d{1,3}(,\d{3})+$/.test(s))) s = s.replace(/\./g, "").replace(",", ".");
+    if (lc > -1 && ld < lc && !(ld === -1 && /^[+-]?\d{1,3}(,\d{3})+$/.test(s))) s = s.replace(/\./g, "").replace(",", ".");
     else s = s.replace(/,/g, "");
     return s === "" ? NaN : +s;
   };
@@ -2654,6 +2654,17 @@ const Imp = (() => {
     const account = (opts.accountOverride || ("thinkorswim" + (acctNo ? " …" + acctNo.replace(/\D/g, "").slice(-4) : ""))).trim();
     const sectionAt = name => rows.findIndex(r => String(r[0] || r[1] || "").trim().toLowerCase() === name);
     let options = 0;
+    // statements saved without quotes split "1,000" into two cells: glue thousands back together until the row fits its header
+    const fit = (r, n) => {
+      r = r.slice();
+      while (r.length > n) {
+        let j = -1;
+        for (let k = 0; k < r.length - 1; k++) if (/(^|[\s+\-($])\d{1,3}$/.test(String(r[k]).trim()) && /^\d{3}(\D|$)/.test(String(r[k + 1]).trim())) { j = k; break; }
+        if (j < 0) break;
+        r.splice(j, 2, String(r[j]).trim() + "," + String(r[j + 1]).trim());
+      }
+      return r;
+    };
     const push = (side, qty, sym, price, time, o, c) => {
       const s = cleanSymbol(tosSymbol(sym));
       if (!s || !(qty > 0) || !(price > 0) || !time) { out.skipped++; return; }
@@ -2665,7 +2676,7 @@ const Imp = (() => {
       const h = rows[cb + 1].map(norm), ix = n => h.indexOf(n);
       const iD = ix("date"), iT = ix("time"), iTy = ix("type"), iRef = ix("ref"), iDesc = ix("description"), iMisc = ix("miscfees"), iComm = ix("commissionsfees");
       for (let i = cb + 2; i < rows.length; i++) {
-        const r = rows[i]; if (!r.some(c => String(c).trim())) break;
+        const r = fit(rows[i], h.length); if (!r.some(c => String(c).trim())) break;
         if (String(r[iTy] || "").trim().toUpperCase() !== "TRD") continue;
         const m = String(r[iDesc] || "").trim().match(/^(BOT|SOLD)\s+([+-]?[\d,]+)\s+(\S+)\s+@\s*([\d,.]+)\s*$/i);
         if (!m) { options++; continue; }
@@ -2681,7 +2692,7 @@ const Imp = (() => {
         const h = rows[th + 1].map(norm), ix = n => h.indexOf(n);
         const iT = ix("exectime"), iSide = ix("side"), iQ = ix("qty"), iSym = ix("symbol"), iType = ix("type"), iP = ix("price");
         for (let i = th + 2; i < rows.length; i++) {
-          const r = rows[i]; if (!r.some(c => String(c).trim())) break;
+          const r = fit(rows[i], h.length); if (!r.some(c => String(c).trim())) break;
           const type = String(r[iType] || "").trim().toUpperCase();
           if (type && type !== "STOCK" && type !== "FUTURE" && type !== "ETF") { options++; continue; }
           const side = sideOf(r[iSide]); if (!side) { out.skipped++; continue; }
