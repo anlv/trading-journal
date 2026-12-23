@@ -2179,11 +2179,11 @@ function setupLightboxZoom(lb) {
   let s = 1, tx = 0, ty = 0, drag = null, moved = false, holdUntil = 0;
   stage.insertAdjacentHTML("beforeend", `<div class="lb-zoomhint"></div>`);
   lb.querySelector("#lb-close").insertAdjacentHTML("beforebegin", `<button class="btn ghost lb-btn" id="lb-actual">100%</button>`);
-  const hint = stage.querySelector(".lb-zoomhint");
+  const hint = lb.querySelector("#lb-actual");
   // screen pixels per image pixel when fitted (s = 1)
   const fitRatio = () => img.naturalWidth ? Math.min(img.offsetWidth / img.naturalWidth, img.offsetHeight / img.naturalHeight) * (window.devicePixelRatio || 1) : 1;
   const actual = () => 1 / fitRatio();   // value of s that shows the original pixels
-  const label = () => { hint.textContent = `${Math.round(s * fitRatio() * 100)}% · scroll to zoom · drag to move · double-click for 100%`; };
+  const label = () => { hint.textContent = `${Math.round(s * fitRatio() * 100)}%`; };
   const apply = () => {
     img.style.transform = s === 1 ? "" : `translate(${tx}px, ${ty}px) scale(${s})`; img.classList.toggle("zoomed", s > 1);
     // at 100%, sit exactly on the screen's pixel grid so nothing is resampled
