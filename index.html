@@ -298,6 +298,8 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:60
 .pm-thumb:hover{border-color:var(--accent)}
 .pm-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .pm-loading{cursor:default}
+.sx-over .pm-thumb{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.sx-item[draggable=true]{cursor:grab}
 .pm-add{flex:none;width:200px;height:118px;border-radius:10px;border:2px dashed var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;background:var(--card-2);text-align:center;padding:8px;outline:none}
 .pm-add:hover,.pm-add:focus-visible,.pm-add.over{border-color:var(--accent);background:var(--accent-soft)}
 .pm-add:focus-visible b{color:var(--accent)}
@@ -1576,12 +1578,37 @@ function untagSetup(id) {
   if (App.filters.setup === id) { App.filters.setup = "all"; persistFilters(); }
 }
 /* ---------- Playbook: example screenshots per setup ---------- */
-const setupItems = id => galleryItems("setup").filter(g => g.setup === id).sort((a, b) => (a.created || 0) - (b.created || 0));
+const SX_SORTS = [["manual", "Manual order"], ["name", "Name (A–Z)"], ["date-new", "Date (newest first)"], ["date-old", "Date (oldest first)"]];
+const sxLabel = g => (g.caption || g.name || "").trim();
+function setupItems(id) {
+  const mode = (settings().setups.find(x => x.id === id) || {}).imgSort || "manual";
+  const byCreated = (a, b) => (a.created || 0) - (b.created || 0);
+  const cmp = {
+    manual: (a, b) => ((a.order ?? a.created ?? 0) - (b.order ?? b.created ?? 0)) || byCreated(a, b),
+    name: (a, b) => { const x = sxLabel(a), y = sxLabel(b); if (!x !== !y) return x ? -1 : 1; return x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" }) || byCreated(a, b); },
+    "date-new": (a, b) => (a.date === b.date ? byCreated(b, a) : a.date < b.date ? 1 : -1),
+    "date-old": (a, b) => (a.date === b.date ? byCreated(a, b) : a.date < b.date ? -1 : 1)
+  }[mode] || byCreated;
+  return galleryItems("setup").filter(g => g.setup === id).sort(cmp);
+}
+// manual order: move one image to sit before another (or one step left/right)
+function moveExample(setupId, id, to) {
+  const list = setupItems(setupId).map(g => g.id), from = list.indexOf(id);
+  if (from < 0) return;
+  list.splice(from, 1);
+  list.splice(Math.max(0, Math.min(list.length, typeof to === "number" ? to : list.indexOf(to))), 0, id);
+  list.forEach((gid, i) => Store.updateGallery(gid, { order: i }));
+  render();
+}
 const exampleSetupName = id => (settings().setups.find(x => x.id === id) || {}).name || "Setup";
 function setupExamples(x) {
-  const items = setupItems(x.id), up = App.uploading["sx:" + x.id] || 0;
-  return `<div class="pm-wrap" style="padding:0;margin-top:14px"><div class="pm-h"><span class="small muted" style="font-weight:600">EXAMPLES</span><span class="small muted">${items.length ? items.length + " image" + (items.length === 1 ? "" : "s") : ""}</span></div>
-    <div class="pm-strip">${items.map(g => `<button class="pm-thumb" data-sx-open="${g.id}" title="${esc(g.caption || "Open example")}"><img src="${esc(Store.gallerySrc(g))}" loading="lazy" alt="Example of ${esc(x.name)}"></button>`).join("")}
+  const items = setupItems(x.id), up = App.uploading["sx:" + x.id] || 0, mode = x.imgSort || "manual", man = mode === "manual" && items.length > 1;
+  return `<div class="pm-wrap" style="padding:0;margin-top:14px"><div class="pm-h"><span class="small muted" style="font-weight:600">EXAMPLES</span><span class="small muted">${items.length ? items.length + " image" + (items.length === 1 ? "" : "s") : ""}</span><span class="spacer"></span>
+    ${items.length > 1 ? `<select class="sel" data-sx-sort="${x.id}" aria-label="Sort examples" style="padding:2px 6px;font-size:12px">${SX_SORTS.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}</div>
+    <div class="pm-strip">${items.map((g, i) => `<div class="sx-item" data-sx-item="${g.id}" ${man ? 'draggable="true"' : ""} style="flex:none;display:flex;flex-direction:column;gap:3px;min-width:0;position:relative">
+        <button class="pm-thumb" data-sx-open="${g.id}" title="${esc(sxLabel(g) || "Open example")}"><img src="${esc(Store.gallerySrc(g))}" loading="lazy" alt="Example of ${esc(x.name)}" draggable="false"></button>
+        ${man ? `<span style="position:absolute;top:4px;left:4px;display:flex;gap:3px"><button class="btn small" data-sx-mv="${g.id}|-1" ${i === 0 ? "disabled" : ""} aria-label="Move left">◀</button><button class="btn small" data-sx-mv="${g.id}|1" ${i === items.length - 1 ? "disabled" : ""} aria-label="Move right">▶</button></span>` : ""}
+        <div class="small muted" style="width:0;min-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sxLabel(g) || fmtDate(g.date))}</div></div>`).join("")}
       ${Array.from({ length: up }, () => `<div class="pm-thumb pm-loading"><span class="spin"></span></div>`).join("")}
       <div class="pm-add" tabindex="0" role="button" data-sx-zone="${x.id}" aria-label="Add example image for ${esc(x.name)}"><b>+ Add example</b><span class="small muted">Click to browse, drop, or Ctrl/Cmd+V</span>${navigator.clipboard && navigator.clipboard.read ? `<button type="button" class="btn ghost small" data-sx-paste="${x.id}" style="margin-top:2px">Paste screenshot</button>` : ""}<input type="file" accept="image/*" multiple hidden data-sx-file="${x.id}"></div></div></div>`;
 }
@@ -1591,7 +1618,7 @@ async function addSetupImages(id, files) {
   const key = "sx:" + id;
   App.uploading[key] = (App.uploading[key] || 0) + files.length; render();
   let ok = 0, err = null;
-  for (const f of files) { try { await Store.addGallery("setup", f, { setup: id }); ok++; } catch (e) { err = e; } App.uploading[key]--; render(); }
+  for (const f of files) { try { await Store.addGallery("setup", f, { setup: id, name: f.name || "", order: Date.now() }); ok++; } catch (e) { err = e; } App.uploading[key]--; render(); }
   UI.toast(err ? `Added ${ok} of ${files.length} — ${err.message}` : `Added ${ok} example${ok === 1 ? "" : "s"}`);
 }
 function bindSetupImages(c) {
@@ -1617,6 +1644,24 @@ function bindSetupImages(c) {
     } catch (err) { UI.toast("Couldn't read the clipboard. Click the box once, then press Ctrl+V (Cmd+V on Mac)."); }
   });
   $$("[data-sx-open]", c).forEach(b => b.onclick = () => openLightbox("setup", b.dataset.sxOpen));
+  $$("[data-sx-sort]", c).forEach(sel => sel.onchange = () => updateSetup(sel.dataset.sxSort, x => ({ ...x, imgSort: sel.value })));
+  $$("[data-sx-mv]", c).forEach(b => b.onclick = () => {
+    const [id, d] = b.dataset.sxMv.split("|"), g = Store.state.gallery[id]; if (!g) return;
+    moveExample(g.setup, id, setupItems(g.setup).findIndex(x => x.id === id) + +d);
+  });
+  // drag a thumbnail onto another to put it in that place
+  let dragId = null;
+  $$("[data-sx-item][draggable]", c).forEach(el => {
+    el.ondragstart = e => { dragId = el.dataset.sxItem; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId); };
+    el.ondragend = () => { dragId = null; $$(".sx-over", c).forEach(n => n.classList.remove("sx-over")); };
+    el.ondragover = e => { if (dragId) { e.preventDefault(); e.stopPropagation(); el.classList.add("sx-over"); } };
+    el.ondragleave = () => el.classList.remove("sx-over");
+    el.ondrop = e => {
+      if (!dragId) return; e.preventDefault(); e.stopPropagation(); el.classList.remove("sx-over");
+      const a = Store.state.gallery[dragId], b = Store.state.gallery[el.dataset.sxItem]; if (!a || !b || a.setup !== b.setup || dragId === el.dataset.sxItem) return;
+      moveExample(a.setup, dragId, setupItems(a.setup).findIndex(x => x.id === el.dataset.sxItem)); dragId = null;
+    };
+  });
 }
 const deleteSetupImages = id => setupItems(id).forEach(g => Store.deleteGallery(g.id));
 const setupDelLabel = (id, n) => { const m = setupItems(id).length; return n || m ? `Delete${n ? ` & untag ${n} trade${n === 1 ? "" : "s"}` : ""}${m ? `${n ? " and" : " &"} remove ${m} image${m === 1 ? "" : "s"}` : ""}?` : "Click again to delete"; };
@@ -1655,7 +1700,7 @@ function pagePlaybook(c, banner) {
     const copy = { ...src, id: nid, name: src.name + " (copy)", rules: rulesOf(src).map(r => ({ id: "r" + uid(), text: r.text })) };
     const list = settings().setups; const i = list.findIndex(s => s.id === src.id);
     saveSetups([...list.slice(0, i + 1), copy, ...list.slice(i + 1)]); UI.toast("Setup duplicated");
-    (async () => { for (const g of setupItems(src.id)) if (g.blob) await Store.addGallery("setup", g.blob, { setup: nid, caption: g.caption || "" }); render(); })();
+    (async () => { for (const g of setupItems(src.id)) if (g.blob) await Store.addGallery("setup", g.blob, { setup: nid, caption: g.caption || "", name: g.name || "", date: g.date, order: g.order }); render(); })();
   });
   $$("[data-pb-del]", c).forEach(b => b.onclick = () => {
     if (!b.dataset.armed) { b.dataset.armed = 1; const n = +b.dataset.n; b.textContent = setupDelLabel(b.dataset.pbDel, n); return; }
@@ -2206,13 +2251,13 @@ function openLightbox(folder, id, day) {
       ${others.length ? `<select class="sel lb-sel" id="lb-move" aria-label="Move to folder"><option value="">Move to…</option>${others.map(f => `<option value="${f[2]}">${esc(f[1])}</option>`).join("")}</select>` : `<span class="small" style="color:#bbb">${folder === "setup" ? "Example · " + esc(exampleSetupName(g.setup)) : "Pre-market · " + esc(fmtDate(g.date))}</span>`}<button class="btn ghost lb-btn danger" id="lb-del">Delete</button><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
     <div class="lb-stage">
       <img src="${esc(Store.gallerySrc(g))}" alt="${esc(g.caption || "Screenshot")}"></div>
-    <div class="lb-bottom"><input type="date" class="inp" id="lb-date" ${folder === "setup" ? 'style="display:none" ' : ""}value="${esc(g.date || "")}" aria-label="Date"><input class="inp" id="lb-cap" value="${esc(g.caption || "")}" placeholder="${folder === "setup" ? "What to notice in this example — context, entry, why it qualifies…" : "Add a note — setup, what made it A+, what you saw at entry…"}" aria-label="Note"></div>`;
+    <div class="lb-bottom"><input type="date" class="inp" id="lb-date" value="${esc(g.date || "")}" aria-label="Date"><input class="inp" id="lb-cap" value="${esc(g.caption || "")}" placeholder="${folder === "setup" ? "What to notice in this example — context, entry, why it qualifies…" : "Add a note — setup, what made it A+, what you saw at entry…"}" aria-label="Note"></div>`;
   lb.classList.add("on");
   const go = d => { const n = items[i + d]; if (n) openLightbox(folder, n.id, day); };
   $("#lb-prev").onclick = () => go(-1); $("#lb-next").onclick = () => go(1); $("#lb-close").onclick = closeLightbox;
   let t; $("#lb-cap").oninput = e => { clearTimeout(t); t = setTimeout(() => Store.updateGallery(g.id, { caption: e.target.value }), 500); };
   $("#lb-cap").onblur = e => { clearTimeout(t); Store.updateGallery(g.id, { caption: e.target.value }); render(); };
-  $("#lb-date").onchange = e => { Store.updateGallery(g.id, { date: e.target.value }); render(); if (day) closeLightbox(); };
+  $("#lb-date").onchange = e => { Store.updateGallery(g.id, { date: e.target.value }); render(); if (day) closeLightbox(); else if (folder === "setup") openLightbox(folder, g.id); };
   if ($("#lb-move")) $("#lb-move").onchange = e => { const to = FOLDERS.find(f => f[2] === e.target.value); if (!to) return; Store.updateGallery(g.id, { folder: to[2] }); UI.toast("Moved to " + to[1]); const n = items[i + 1] || items[i - 1]; render(); n ? openLightbox(folder, n.id) : closeLightbox(); };
   const del = $("#lb-del"); del.onclick = () => {
     if (!del.dataset.armed) { del.dataset.armed = 1; del.textContent = "Click again to delete"; return; }
