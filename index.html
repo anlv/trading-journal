@@ -1575,6 +1575,51 @@ function untagSetup(id) {
   }
   if (App.filters.setup === id) { App.filters.setup = "all"; persistFilters(); }
 }
+/* ---------- Playbook: example screenshots per setup ---------- */
+const setupItems = id => galleryItems("setup").filter(g => g.setup === id).sort((a, b) => (a.created || 0) - (b.created || 0));
+const exampleSetupName = id => (settings().setups.find(x => x.id === id) || {}).name || "Setup";
+function setupExamples(x) {
+  const items = setupItems(x.id), up = App.uploading["sx:" + x.id] || 0;
+  return `<div class="pm-wrap" style="padding:0;margin-top:14px"><div class="pm-h"><span class="small muted" style="font-weight:600">EXAMPLES</span><span class="small muted">${items.length ? items.length + " image" + (items.length === 1 ? "" : "s") : ""}</span></div>
+    <div class="pm-strip">${items.map(g => `<button class="pm-thumb" data-sx-open="${g.id}" title="${esc(g.caption || "Open example")}"><img src="${esc(Store.gallerySrc(g))}" loading="lazy" alt="Example of ${esc(x.name)}"></button>`).join("")}
+      ${Array.from({ length: up }, () => `<div class="pm-thumb pm-loading"><span class="spin"></span></div>`).join("")}
+      <div class="pm-add" tabindex="0" role="button" data-sx-zone="${x.id}" aria-label="Add example image for ${esc(x.name)}"><b>+ Add example</b><span class="small muted">Click to browse, drop, or Ctrl/Cmd+V</span>${navigator.clipboard && navigator.clipboard.read ? `<button type="button" class="btn ghost small" data-sx-paste="${x.id}" style="margin-top:2px">Paste screenshot</button>` : ""}<input type="file" accept="image/*" multiple hidden data-sx-file="${x.id}"></div></div></div>`;
+}
+async function addSetupImages(id, files) {
+  files = [...files].filter(f => f && ((f.type || "").startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(f.name || "")));
+  if (!files.length) { UI.toast("Drop image files (PNG or JPG)"); return; }
+  const key = "sx:" + id;
+  App.uploading[key] = (App.uploading[key] || 0) + files.length; render();
+  let ok = 0, err = null;
+  for (const f of files) { try { await Store.addGallery("setup", f, { setup: id }); ok++; } catch (e) { err = e; } App.uploading[key]--; render(); }
+  UI.toast(err ? `Added ${ok} of ${files.length} — ${err.message}` : `Added ${ok} example${ok === 1 ? "" : "s"}`);
+}
+function bindSetupImages(c) {
+  $$("[data-sx-zone]", c).forEach(z => {
+    const id = z.dataset.sxZone, fi = $(`[data-sx-file="${id}"]`, z);
+    const pick = () => pickImages(true, fi, files => addSetupImages(id, files));
+    const mark = () => { App._sxTarget = { id, at: Date.now() }; };
+    z.onmouseenter = () => { mark(); App._sxHover = id; }; z.onmouseleave = () => { if (App._sxHover === id) App._sxHover = null; };
+    z.onfocus = mark;
+    z.onclick = e => { mark(); if (e.target.closest("[data-sx-paste]")) return; if (e.target !== fi) pick(); };
+    z.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } };
+    fi.onchange = () => { addSetupImages(id, fi.files); fi.value = ""; };
+    z.ondragover = e => { e.preventDefault(); e.stopPropagation(); z.classList.add("over"); };
+    z.ondragleave = () => z.classList.remove("over");
+    z.ondrop = e => { e.preventDefault(); e.stopPropagation(); z.classList.remove("over"); addSetupImages(id, e.dataTransfer.files); };
+  });
+  $$("[data-sx-paste]", c).forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const id = b.dataset.sxPaste;
+    try {
+      const files = [];
+      for (const item of await navigator.clipboard.read()) { const t = item.types.find(x => x.startsWith("image/")); if (t) files.push(new File([await item.getType(t)], "screenshot." + (t.split("/")[1] || "png"), { type: t })); }
+      if (files.length) addSetupImages(id, files); else UI.toast("No image on your clipboard. Snip or copy a screenshot first.");
+    } catch (err) { UI.toast("Couldn't read the clipboard. Click the box once, then press Ctrl+V (Cmd+V on Mac)."); }
+  });
+  $$("[data-sx-open]", c).forEach(b => b.onclick = () => openLightbox("setup", b.dataset.sxOpen));
+}
+const deleteSetupImages = id => setupItems(id).forEach(g => Store.deleteGallery(g.id));
+const setupDelLabel = (id, n) => { const m = setupItems(id).length; return n || m ? `Delete${n ? ` & untag ${n} trade${n === 1 ? "" : "s"}` : ""}${m ? `${n ? " and" : " &"} remove ${m} image${m === 1 ? "" : "s"}` : ""}?` : "Click again to delete"; };
 function pagePlaybook(c, banner) {
   const st = settings(), all = App.trades;
   const setups = st.setups;
@@ -1595,8 +1640,10 @@ function pagePlaybook(c, banner) {
         <div class="rule-list">${rules.map((r, i) => `<div class="rule-row"><span class="rn">${i + 1}.</span><input class="rule-inp" data-rule-edit="${x.id}|${r.id}" value="${esc(r.text)}" aria-label="Rule ${i + 1}">
           <button class="rb" data-rule-mv="${x.id}|${r.id}|-1" ${i === 0 ? "disabled" : ""} title="Move up" aria-label="Move up">↑</button><button class="rb" data-rule-mv="${x.id}|${r.id}|1" ${i === rules.length - 1 ? "disabled" : ""} title="Move down" aria-label="Move down">↓</button><button class="rb del" data-rule-rm="${x.id}|${r.id}" title="Remove rule" aria-label="Remove rule">✕</button></div>`).join("") || '<div class="muted small" style="padding:4px 0">No rules yet.</div>'}
           <div class="rule-row add"><span class="rn">+</span><input class="rule-inp" data-rule-add="${x.id}" placeholder="Add a rule and press Enter"></div></div>
+        ${setupExamples(x)}
         <div style="margin-top:10px"><a href="#trades" data-pb-view="${x.id}" class="small">View trades</a></div></div></div>`;
     }).join("")}</div>`;
+  bindSetupImages(c);
   const add = () => editSetup(null);
   $("#pb-add", c).onclick = add;
   if ($("#pb-add2", c)) $("#pb-add2", c).onclick = add;
@@ -1608,10 +1655,11 @@ function pagePlaybook(c, banner) {
     const copy = { ...src, id: nid, name: src.name + " (copy)", rules: rulesOf(src).map(r => ({ id: "r" + uid(), text: r.text })) };
     const list = settings().setups; const i = list.findIndex(s => s.id === src.id);
     saveSetups([...list.slice(0, i + 1), copy, ...list.slice(i + 1)]); UI.toast("Setup duplicated");
+    (async () => { for (const g of setupItems(src.id)) if (g.blob) await Store.addGallery("setup", g.blob, { setup: nid, caption: g.caption || "" }); render(); })();
   });
   $$("[data-pb-del]", c).forEach(b => b.onclick = () => {
-    if (!b.dataset.armed) { b.dataset.armed = 1; const n = +b.dataset.n; b.textContent = n ? `Delete & untag ${n} trade${n === 1 ? "" : "s"}?` : "Click again to delete"; return; }
-    const id = b.dataset.pbDel; untagSetup(id); saveSetups(settings().setups.filter(s => s.id !== id)); UI.toast("Setup deleted");
+    if (!b.dataset.armed) { b.dataset.armed = 1; const n = +b.dataset.n; b.textContent = setupDelLabel(b.dataset.pbDel, n); return; }
+    const id = b.dataset.pbDel; untagSetup(id); deleteSetupImages(id); saveSetups(settings().setups.filter(s => s.id !== id)); UI.toast("Setup deleted");
   });
   $$("[data-rule-edit]", c).forEach(inp => {
     inp.onchange = () => { const [sid, rid] = inp.dataset.ruleEdit.split("|"); const v = inp.value.trim();
@@ -1656,8 +1704,8 @@ function editSetup(id) {
   };
   const del = $("#su-del"); if (del) del.onclick = () => {
     const n = App.trades.filter(t => t.ann.setup === id).length;
-    if (!del.dataset.armed) { del.dataset.armed = 1; del.textContent = n ? `Delete & untag ${n} trade${n === 1 ? "" : "s"}?` : "Click again to delete"; return; }
-    untagSetup(id); saveSetups(settings().setups.filter(s => s.id !== id)); closeModal(); UI.toast("Setup deleted");
+    if (!del.dataset.armed) { del.dataset.armed = 1; del.textContent = setupDelLabel(id, n); return; }
+    untagSetup(id); deleteSetupImages(id); saveSetups(settings().setups.filter(s => s.id !== id)); closeModal(); UI.toast("Setup deleted");
   };
 }
 
@@ -2148,17 +2196,17 @@ function openShots(imgs, i) {
 }
 function openLightbox(folder, id, day) {
   $("#lightbox").style.zIndex = "";
-  const items = day ? premarketItems(day) : galleryItems(folder), i = items.findIndex(g => g.id === id); if (i < 0) return closeLightbox();
-  const g = items[i], others = folder === "premarket" ? [] : FOLDERS.filter(f => f[2] !== folder);
+  const items = folder === "setup" ? setupItems((Store.state.gallery[id] || {}).setup) : day ? premarketItems(day) : galleryItems(folder), i = items.findIndex(g => g.id === id); if (i < 0) return closeLightbox();
+  const g = items[i], others = folder === "premarket" || folder === "setup" ? [] : FOLDERS.filter(f => f[2] !== folder);
   App.lightbox = { folder, id, day };
   const lb = $("#lightbox");
   lb.innerHTML = `<div class="lb-top"><span class="small">${i + 1} / ${items.length}</span><span class="spacer"></span>
       <button class="lb-nav" id="lb-prev" ${i === 0 ? "disabled" : ""} aria-label="Previous">‹</button>
       <button class="lb-nav" id="lb-next" ${i === items.length - 1 ? "disabled" : ""} aria-label="Next">›</button>
-      ${others.length ? `<select class="sel lb-sel" id="lb-move" aria-label="Move to folder"><option value="">Move to…</option>${others.map(f => `<option value="${f[2]}">${esc(f[1])}</option>`).join("")}</select>` : `<span class="small" style="color:#bbb">Pre-market · ${esc(fmtDate(g.date))}</span>`}<button class="btn ghost lb-btn danger" id="lb-del">Delete</button><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
+      ${others.length ? `<select class="sel lb-sel" id="lb-move" aria-label="Move to folder"><option value="">Move to…</option>${others.map(f => `<option value="${f[2]}">${esc(f[1])}</option>`).join("")}</select>` : `<span class="small" style="color:#bbb">${folder === "setup" ? "Example · " + esc(exampleSetupName(g.setup)) : "Pre-market · " + esc(fmtDate(g.date))}</span>`}<button class="btn ghost lb-btn danger" id="lb-del">Delete</button><button class="icon-btn lb-x" id="lb-close" aria-label="Close">✕</button></div>
     <div class="lb-stage">
       <img src="${esc(Store.gallerySrc(g))}" alt="${esc(g.caption || "Screenshot")}"></div>
-    <div class="lb-bottom"><input type="date" class="inp" id="lb-date" value="${esc(g.date || "")}" aria-label="Date"><input class="inp" id="lb-cap" value="${esc(g.caption || "")}" placeholder="Add a note — setup, what made it A+, what you saw at entry…" aria-label="Note"></div>`;
+    <div class="lb-bottom"><input type="date" class="inp" id="lb-date" ${folder === "setup" ? 'style="display:none" ' : ""}value="${esc(g.date || "")}" aria-label="Date"><input class="inp" id="lb-cap" value="${esc(g.caption || "")}" placeholder="${folder === "setup" ? "What to notice in this example — context, entry, why it qualifies…" : "Add a note — setup, what made it A+, what you saw at entry…"}" aria-label="Note"></div>`;
   lb.classList.add("on");
   const go = d => { const n = items[i + d]; if (n) openLightbox(folder, n.id, day); };
   $("#lb-prev").onclick = () => go(-1); $("#lb-next").onclick = () => go(1); $("#lb-close").onclick = closeLightbox;
@@ -2252,6 +2300,10 @@ function setupFolderDrops() {
     if (!z && App._pmHover && document.querySelector(`[data-pm-zone="${App._pmHover}"]`)) z = App._pmHover;
     if (!z && App._pmTarget && Date.now() - App._pmTarget.at < 120000 && document.querySelector(`[data-pm-zone="${App._pmTarget.d}"]`)) z = App._pmTarget.d;
     if (z) { const files = [...(e.clipboardData || {}).items || []].filter(i => i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean); if (files.length) { e.preventDefault(); addPremarket(z, files); } return; }
+    let sx = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.sxZone;
+    if (!sx && App._sxHover && document.querySelector(`[data-sx-zone="${App._sxHover}"]`)) sx = App._sxHover;
+    if (!sx && App._sxTarget && Date.now() - App._sxTarget.at < 120000 && document.querySelector(`[data-sx-zone="${App._sxTarget.id}"]`)) sx = App._sxTarget.id;
+    if (sx) { const files = [...(e.clipboardData || {}).items || []].filter(i => i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean); if (files.length) { e.preventDefault(); addSetupImages(sx, files); } return; }
     const f = folderOf(App.route); if (!f || App.drawerTrade || $("#modal").classList.contains("on")) return;
     if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
     const files = [...(e.clipboardData || {}).items || []].filter(i => i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean);
@@ -2420,6 +2472,10 @@ function restoreBackup(file) {
     for (const [id, g] of Object.entries(o.gallery || {})) if (Store.importGallery(id, g)) imgs++;
     for (const [id, sh] of Object.entries(o.shots || {})) { const to = alias[id] || id, mine = shotList(Store.state.shots[to]), all = [...mine, ...shotList(sh).filter(x => !mine.includes(x))]; if (all.length) Store.saveShot(to, all); }
     if (o.settings && !Store.state.settings) Store.saveSettings(o.settings);
+    // example images need their setup: add the ones this journal doesn't have yet
+    const need = new Set(Object.values(o.gallery || {}).filter(g => g && g.folder === "setup").map(g => g.setup));
+    const haveSetups = settings().setups, missing = ((o.settings || {}).setups || []).filter(x => need.has(x.id) && !haveSetups.some(h => h.id === x.id));
+    if (missing.length) saveSetups([...haveSetups, ...missing]);
     recompute(); UI.toast(`Restored ${n} days${imgs ? " and " + imgs + " images" : ""}`);
   }).catch(e => UI.toast("Couldn't restore: " + e.message));
 }
